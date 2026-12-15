@@ -1,5 +1,7 @@
 # csq-socks
 
+**The macos branch** adds a native tunnel for Apple Silicon on macOS 13 or later. [Build from source and connect](mac/README.md).
+
 [Русский](README.md) | **English**
 
 Connect a Linux or Windows machine to a **csqtt** server (2.0.x, 2.1.x, 2.5.x or 2.6.x) from the command line: a **SOCKS5

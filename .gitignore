@@ -13,3 +13,9 @@ __pycache__/
 /windows/LICENSE-csq-socks-exe.txt
 /linux/csqs-socks
 /linux/LICENSE-csqs-socks.txt
+
+# Local macOS builds
+.DS_Store
+/mac/rebuilt/
+/mac/csq-mac
+/mac/*.zip

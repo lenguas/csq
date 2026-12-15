@@ -1,5 +1,7 @@
 # csq-socks
 
+**Ветка macos** добавляет туннель для Apple Silicon и macOS 13 или новее. [Сборка из исходников и запуск](mac/README.md) · [Build for macOS](mac/README.md)
+
 **Русский** | [English](README.en.md)
 
 Подключение компьютера с Linux или Windows к серверу **csqtt** (2.0.x, 2.1.x, 2.5.x или 2.6.x) из командной строки:

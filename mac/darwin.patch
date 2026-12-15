@@ -1,0 +1,149 @@
+diff --git a/rust-client/dns.rs b/rust-client/dns.rs
+index 44fcd0d..12b6160 100644
+--- a/rust-client/dns.rs
++++ b/rust-client/dns.rs
+@@ -312,6 +312,8 @@ async fn query_dns_server(server: SocketAddr, query: Vec<u8>, query_id: u16) ->
+     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+         .await
+         .context("создание UDP-сокета DNS")?;
++    #[cfg(target_os = "macos")]
++    crate::physical_socket(socket2::SockRef::from(&socket), true)?;
+     socket
+         .send_to(&query, server)
+         .await
+diff --git a/rust-client/main.rs b/rust-client/main.rs
+index 0502c91..59057aa 100644
+--- a/rust-client/main.rs
++++ b/rust-client/main.rs
+@@ -1087,3 +1087,16 @@ mod worker_count_tests {
+         assert_eq!(arguments.domains_file, vec!["domains.txt"]);
+     }
+ }
++
++// Keep control and relay traffic on the physical interface after utun routes go live.
++#[cfg(target_os = "macos")]
++fn physical_socket(socket: socket2::SockRef<'_>, v4: bool) -> std::io::Result<()> {
++    let name = std::ffi::CString::new(std::env::var("CSQ_INTERFACE").unwrap_or_default())?;
++    let index = std::num::NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) })
++        .ok_or_else(std::io::Error::last_os_error)?;
++    if v4 {
++        socket.bind_device_by_index_v4(Some(index))
++    } else {
++        socket.bind_device_by_index_v6(Some(index))
++    }
++}
+diff --git a/rust-client/tun.rs b/rust-client/tun.rs
+index 73bb4cd..96c8ec0 100644
+--- a/rust-client/tun.rs
++++ b/rust-client/tun.rs
+@@ -2,12 +2,12 @@ use anyhow::{Result, bail};
+ use std::fs::File;
+ use tokio_util::sync::CancellationToken;
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "macos")))]
+ pub struct FdReceiver {
+     listener: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+ }
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "macos")))]
+ impl FdReceiver {
+     pub fn bind(name: &str) -> Result<Self> {
+         use nix::errno::Errno;
+@@ -171,7 +171,7 @@ impl FdReceiver {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "macos")))]
+ fn configure_nonblocking(descriptor: std::os::fd::BorrowedFd<'_>) -> Result<()> {
+     use std::os::fd::AsRawFd;
+ 
+@@ -186,21 +186,21 @@ fn configure_nonblocking(descriptor: std::os::fd::BorrowedFd<'_>) -> Result<()>
+     Ok(())
+ }
+ 
+-#[cfg(not(unix))]
++#[cfg(any(not(unix), target_os = "macos"))]
+ pub struct FdReceiver;
+ 
+-#[cfg(not(unix))]
++#[cfg(any(not(unix), target_os = "macos"))]
+ impl FdReceiver {
+     pub fn bind(_name: &str) -> Result<Self> {
+-        bail!("TUN FD transport is available only on Android and Unix")
++        bail!("Use UDP packet transport on this platform")
+     }
+ 
+     pub async fn receive(&self, _cancel: &CancellationToken) -> Result<File> {
+-        bail!("TUN FD transport is available only on Android and Unix")
++        bail!("Use UDP packet transport on this platform")
+     }
+ }
+ 
+-#[cfg(all(test, unix))]
++#[cfg(all(test, unix, not(target_os = "macos")))]
+ mod tests {
+     use super::FdReceiver;
+     use nix::sys::socket::{
+diff --git a/rust-client/turn.rs b/rust-client/turn.rs
+index e7778c9..033fc8b 100644
+--- a/rust-client/turn.rs
++++ b/rust-client/turn.rs
+@@ -778,6 +778,8 @@ async fn connect_transport(
+                         SocketAddr::from(([0u16; 8], 0))
+                     };
+                     let socket = Arc::new(UdpSocket::bind(bind).await.context("TURN UDP bind")?);
++                    #[cfg(target_os = "macos")]
++                    crate::physical_socket(socket2::SockRef::from(socket.as_ref()), server.is_ipv4())?;
+                     configure_udp_socket_buffers(&socket);
+                     socket
+                         .connect(server)
+diff --git a/rust-client/turn_stream.rs b/rust-client/turn_stream.rs
+index f55dbb5..0bb4c1b 100644
+--- a/rust-client/turn_stream.rs
++++ b/rust-client/turn_stream.rs
+@@ -57,7 +57,7 @@ pub async fn connect(
+     TurnStreamReader,
+     TurnStreamWriteFailure,
+ )> {
+-    let socket = timeout(STREAM_CONNECT_TIMEOUT, TcpStream::connect(server))
++    let socket = timeout(STREAM_CONNECT_TIMEOUT, connect_physical(server))
+         .await
+         .context("TURN TCP connect timed out")?
+         .with_context(|| format!("TURN {} connect {server}", endpoint.transport.as_str()))?;
+@@ -417,3 +417,15 @@ mod tests {
+         server.await.unwrap();
+     }
+ }
++
++async fn connect_physical(server: SocketAddr) -> std::io::Result<TcpStream> {
++    #[cfg(target_os = "macos")]
++    {
++        use tokio::net::TcpSocket;
++        let s = if server.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
++        crate::physical_socket(SockRef::from(&s), server.is_ipv4())?;
++        s.connect(server).await
++    }
++    #[cfg(not(target_os = "macos"))]
++    TcpStream::connect(server).await
++}
+diff --git a/rust-client/vendor/primp/src/lib.rs b/rust-client/vendor/primp/src/lib.rs
+index 613f490..506d5d2 100644
+--- a/rust-client/vendor/primp/src/lib.rs
++++ b/rust-client/vendor/primp/src/lib.rs
+@@ -61,7 +61,12 @@ impl ClientBuilder {
+     /// Constructs a new `ClientBuilder`.
+     pub fn new() -> Self {
+         Self {
+-            inner: reqwest::ClientBuilder::new()
++            inner: {
++                let builder = reqwest::ClientBuilder::new();
++                #[cfg(target_os = "macos")]
++                let builder = builder.interface(&std::env::var("CSQ_INTERFACE").expect("missing physical interface"));
++                builder
++            }
+                 .timeout(std::time::Duration::from_secs(30))
+                 .connect_timeout(std::time::Duration::from_secs(30)),
+             #[cfg(not(target_arch = "wasm32"))]
