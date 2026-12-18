@@ -11,13 +11,13 @@ if [[ $# -eq 0 ]]; then
     set -- tun
 fi
 case "$*" in
-    tun|"tun --manual"|"tun --diagnose"|check|down|status|cleanup) ;;
-    *) echo "Usage: bash Start.command [tun [--manual | --diagnose] | check | down | status | cleanup]" >&2; exit 2 ;;
+    tun|"tun --foreground"|"tun --manual"|"tun --diagnose"|check|down|status|cleanup) ;;
+    *) echo "Usage: bash Start.command [tun [--manual | --diagnose | --foreground] | check | down | status | cleanup]" >&2; exit 2 ;;
 esac
 bins=(./csq-mac ./client-2.5.3)
 for f in "${bins[@]}" ./SHA256SUMS; do
     if [[ ! -f "$f" || -L "$f" ]]; then
-        echo "Expected a regular file at $f. Extract the complete ZIP first." >&2
+        echo "Expected a regular file at $f. Rebuild or restore the complete folder." >&2
         exit 1
     fi
 done
@@ -25,7 +25,7 @@ done
 actual=$(shasum -a 256 csq-mac client-2.5.3)
 expected=$(cat ./SHA256SUMS)
 if [[ -z "$actual" || "$actual" != "$expected" ]]; then
-    echo "Checksum mismatch. Extract the complete ZIP into a new folder." >&2
+    echo "Checksum mismatch. Rebuild or restore the complete folder." >&2
     exit 1
 fi
 for f in "${bins[@]}"; do

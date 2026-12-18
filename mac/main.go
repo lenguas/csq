@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -68,18 +69,29 @@ func hiddenLine(r io.Reader) (string, error) {
 	}
 }
 
+const lockPath = "/var/run/csq-mac.lock"
 const usage = `csq-mac for Apple Silicon
   ./csq-mac                    Enter or replace the saved link and VK sign-in
-  sudo ./csq-mac check         Check engine startup and temporary utun
-  sudo ./csq-mac tun           Connect and print startup diagnostics
-  sudo ./csq-mac tun --diagnose  Disconnect if checks see no incoming IPv4 packets
-  sudo ./csq-mac tun --manual  Paste an existing VK token without opening a browser
-  sudo ./csq-mac status        Show active tunnel settings
-  sudo ./csq-mac down          Request a clean disconnect
-  sudo ./csq-mac cleanup       Remove a leftover DNS entry after an interrupted run
+  ./csq-mac check              Check engine startup and temporary utun
+  ./csq-mac tun                Connect in background after startup diagnostics
+  ./csq-mac tun --foreground   Keep running in Terminal until Ctrl-C
+  ./csq-mac tun --diagnose     Run in foreground and stop if no IPv4 replies arrive
+  ./csq-mac tun --manual       Paste an existing VK token without opening a browser
+  ./csq-mac status             Show active tunnel settings
+  ./csq-mac down               Request a clean disconnect
+  ./csq-mac cleanup            Remove a leftover DNS entry after an interrupted run
   ./csq-mac login              Open VK authorization only, without saving anything
 
-Keep tun running. Press Ctrl-C to disconnect. No kill switch.`
+Network commands request sudo when needed. No kill switch.`
+
+// Resolve a user-local csq-socks symlink before locating the sibling engine.
+func executablePath() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
 
 func run() error {
 	if len(os.Args) == 1 {
@@ -99,7 +111,9 @@ func run() error {
 	mode := os.Args[1]
 	manual := mode == "tun" && len(os.Args) == 3 && os.Args[2] == "--manual"
 	strictChecks := mode == "tun" && len(os.Args) == 3 && os.Args[2] == "--diagnose"
-	if !manual && !strictChecks && len(os.Args) != 2 {
+	worker := mode == "_worker"
+	foreground := mode == "tun" && len(os.Args) == 3 && os.Args[2] == "--foreground"
+	if !foreground && !manual && !strictChecks && len(os.Args) != 2 {
 		return errors.New(usage)
 	}
 	switch mode {
@@ -114,12 +128,20 @@ func run() error {
 		}
 		showVK(os.Stdout, func() error { return openVK(uint32(os.Getuid())) })
 		return nil
+	case "_worker":
+		if os.Geteuid() != 0 {
+			return errors.New("invalid worker")
+		}
 	case "check", "tun", "cleanup", "status", "down":
 	default:
 		return errors.New(usage)
 	}
 	if os.Geteuid() != 0 {
-		return errors.New("run this command with sudo")
+		exe, err := executablePath()
+		if err != nil {
+			return err
+		}
+		return syscall.Exec("/usr/bin/sudo", append([]string{"sudo", "--", exe}, os.Args[1:]...), os.Environ())
 	}
 	if mode == "status" || mode == "down" {
 		msg, e := control(controlPath, mode)
@@ -129,7 +151,13 @@ func run() error {
 		return e
 	}
 	// Serialize changes to our transient resolver key.
-	lock, e := os.OpenFile("/var/run/csq-mac.lock", os.O_CREATE|os.O_RDWR, 0600)
+	var lock *os.File
+	var e error
+	if worker {
+		lock, e = workerFiles(lockPath)
+	} else {
+		lock, e = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	}
 	if e != nil {
 		return e
 	}
@@ -150,7 +178,7 @@ func run() error {
 	}
 	iface := string(m[1])
 	physicalGateway := gateway(string(out))
-	exe, e := os.Executable()
+	exe, e := executablePath()
 	if e != nil {
 		return e
 	}
@@ -191,13 +219,36 @@ func run() error {
 		fmt.Println("Engine started. Default interface", iface, "temporary tunnel", dev.Name())
 		return nil
 	}
-	saved, loadErr := exchangeKey(exe, cred, keyRequest{Op: loadItem})
-	if loadErr != nil {
-		fmt.Println("Keychain unavailable. Using session-only credentials.", loadErr)
-	}
-	c, tok, next, e := credentials(saved, manual, secret, func() error { return openVK(uint32(uid)) })
-	if e != nil {
-		return e
+	var cfg startup
+	var c conn
+	var tok vkToken
+	if worker {
+		if json.NewDecoder(io.LimitReader(os.Stdin, 1<<20)).Decode(&cfg) != nil {
+			return errors.New("missing startup credentials")
+		}
+		os.Stdin.Close()
+		var ok bool
+		c, ok = parseServer(cfg.Profile.Link)
+		if !ok || !reToken.MatchString(cfg.Profile.Token) {
+			return errors.New("invalid startup credentials")
+		}
+		tok = vkToken{Token: cfg.Profile.Token, UserID: cfg.UserID}
+	} else {
+		saved, loadErr := exchangeKey(exe, cred, keyRequest{Op: loadItem})
+		if loadErr != nil {
+			fmt.Println("Keychain unavailable. Using session-only credentials.", loadErr)
+		}
+		c, tok, cfg.Profile, e = credentials(saved, manual, secret, func() error { return openVK(uint32(uid)) })
+		if e != nil {
+			return e
+		}
+		cfg.Save = loadErr == nil && cfg.Profile != saved
+		cfg.UserID = tok.UserID
+		if !foreground && !strictChecks {
+			child := exec.Command(exe, "_worker")
+			child.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "SUDO_UID=" + strconv.FormatUint(uid, 10), "SUDO_GID=" + strconv.FormatUint(gid, 10)}
+			return background(child, lock, cfg, os.Stdout)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
@@ -241,8 +292,8 @@ func run() error {
 		return errors.New("connection timed out")
 	case s = <-ready:
 	}
-	if loadErr == nil && next != saved {
-		if _, err := exchangeKey(exe, cred, keyRequest{Op: saveItem, Value: next}); err != nil {
+	if cfg.Save {
+		if _, err := exchangeKey(exe, cred, keyRequest{Op: saveItem, Value: cfg.Profile}); err != nil {
 			fmt.Println("Could not save this connection in Keychain.", err)
 		} else {
 			fmt.Println("Saved connection and VK sign-in in your Mac Keychain.")
@@ -301,21 +352,38 @@ func run() error {
 	}
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	summary := fmt.Sprintf("Routes installed on %s via %s, DNS %s. Connectivity unverified.", dev.Name(), iface, s.dns)
+	summary := fmt.Sprintf("CSQ active on %s via %s, DNS %s. Status does not retest connectivity.", dev.Name(), iface, s.dns)
 	closeControl, e := serveControl(controlPath, summary, stop)
 	if e != nil {
 		return e
 	}
 	defer closeControl()
-	fmt.Println("Routes installed on", dev.Name(), "with DNS", s.dns, "— checking connectivity. Ctrl-C disconnects.")
-	go diagnose(probeCtx, dev.Name(), s, tx, rx, &stats, onFailure)
-	select {
-	case <-ctx.Done():
-		return nil
-	case e := <-failed:
-		return e
-	case e := <-errorsCh:
-		return e
+	fmt.Println("Routes installed on", dev.Name(), "with DNS", s.dns, "— checking connectivity.")
+	if !worker {
+		fmt.Println("Ctrl-C disconnects.")
+	}
+	checked := make(chan struct{})
+	go func() {
+		diagnose(probeCtx, dev.Name(), s, tx, rx, &stats, onFailure)
+		close(checked)
+	}()
+	for {
+		select {
+		case <-checked:
+			checked = nil
+			if worker && ctx.Err() == nil {
+				if _, err := fmt.Fprintln(os.Stdout, started); err != nil {
+					return err
+				}
+				os.Stdout.Close()
+			}
+		case <-ctx.Done():
+			return nil
+		case e := <-failed:
+			return e
+		case e := <-errorsCh:
+			return e
+		}
 	}
 }
 

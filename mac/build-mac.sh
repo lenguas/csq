@@ -15,10 +15,11 @@ export CARGO_TARGET_DIR="$work/engine/rust-client/target"
 export MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
 (cd "$work/engine/rust-client" && cargo build --locked --release --target aarch64-apple-darwin)
 mkdir -p rebuilt
-cp Start.command Diagnose.command rebuilt/
-chmod 755 rebuilt/Start.command rebuilt/Diagnose.command
+cp Start.command Diagnose.command Status.command Stop.command rebuilt/
+chmod 755 rebuilt/{Start,Diagnose,Status,Stop}.command
 cp "$work/engine/rust-client/target/aarch64-apple-darwin/release/client" rebuilt/client-2.5.3
 CGO_ENABLED=1 go build -buildvcs=false -trimpath -o rebuilt/csq-mac .
+ln -sfn csq-mac rebuilt/csq-socks
 (cd rebuilt && shasum -a 256 csq-mac client-2.5.3 >SHA256SUMS)
 (cd rebuilt && shasum -a 256 -c SHA256SUMS && codesign --verify --strict csq-mac && codesign --verify --strict client-2.5.3)
 echo "Built and verified in $PWD/rebuilt"

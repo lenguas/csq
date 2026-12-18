@@ -2,6 +2,8 @@
 
 **The macos branch** adds a native tunnel for Apple Silicon on macOS 13 or later. [Build from source and connect](mac/README.md).
 
+On Mac, run `./csq-socks tun` from `mac/rebuilt` or open `Start.command`. Once you see “CSQ running in background”, you can close Terminal. Use `./csq-socks status` to check the session and `./csq-socks down` to disconnect.
+
 [Русский](README.md) | **English**
 
 Connect a Linux or Windows machine to a **csqtt** server (2.0.x, 2.1.x, 2.5.x or 2.6.x) from the command line: a **SOCKS5

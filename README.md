@@ -2,6 +2,8 @@
 
 **Ветка macos** добавляет туннель для Apple Silicon и macOS 13 или новее. [Сборка из исходников и запуск](mac/README.md) · [Build for macOS](mac/README.md)
 
+На Mac запустите `./csq-socks tun` из папки `mac/rebuilt` или откройте `Start.command`. После сообщения «CSQ running in background» можно закрыть Терминал. Для проверки используйте `./csq-socks status`, для отключения — `./csq-socks down`.
+
 **Русский** | [English](README.en.md)
 
 Подключение компьютера с Linux или Windows к серверу **csqtt** (2.0.x, 2.1.x, 2.5.x или 2.6.x) из командной строки:
