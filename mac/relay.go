@@ -51,13 +51,14 @@ func relayRoute(run runner, iface, gw, host, op string) error {
 // Keep host routes scoped to physical-interface sockets. Never replace or
 // delete a pre-existing route. Clean up only the ones we successfully added.
 type relayPins struct {
+	log       *debugLog
 	iface, gw string
 	owned     map[string]bool
 	run       runner
 }
 
 func newRelayPins(iface, gw string) *relayPins {
-	return &relayPins{iface, gw, make(map[string]bool), command}
+	return &relayPins{iface: iface, gw: gw, owned: make(map[string]bool), run: command}
 }
 func (p *relayPins) sync(hosts []string) {
 	if p.gw == "" {
@@ -91,10 +92,11 @@ func (p *relayPins) refresh(ctx context.Context, pid int) []string {
 	if err == nil && len(hosts) > 0 {
 		p.sync(hosts)
 	}
+	p.log.event("relay scan ok=%t peers=%d scoped_routes=%d", err == nil, len(hosts), len(p.owned))
 	return hosts
 }
 
-func checkRelayPaths(ctx context.Context, iface string, hosts []string) {
+func checkRelayPaths(ctx context.Context, iface string, hosts []string) int {
 	good := 0
 	sub, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -105,4 +107,5 @@ func checkRelayPaths(ctx context.Context, iface string, hosts []string) {
 		}
 	}
 	fmt.Printf("Physical relay routes verified %d/%d\n", good, len(hosts))
+	return good
 }

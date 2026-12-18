@@ -50,6 +50,7 @@ type authFailure string
 func (e authFailure) Error() string { return string(e) }
 
 type recovery struct {
+	log       *debugLog
 	status    atomic.Value
 	connected bool
 	since     time.Time
@@ -60,6 +61,7 @@ type recovery struct {
 func (r *recovery) report(msg string) { r.status.Store(msg); fmt.Println(msg) }
 func (r *recovery) summary() string   { return r.status.Load().(string) }
 func (r *recovery) active(name string, p physicalPath, s session) {
+	r.log.event("tunnel active device=%s interface=%s attempts=%d", name, p.iface, r.attempts)
 	r.connected = true
 	r.since = time.Now()
 	r.report(r.activeSummary(name, p, s))
@@ -85,7 +87,10 @@ func (r *recovery) supervise(ctx context.Context, strict bool, connect func() er
 		if r.attempts > 0 {
 			r.status.Store(fmt.Sprintf("CSQ reconnecting (attempt %d)", r.attempts))
 		}
+		r.log.event("connection attempt=%d", r.attempts+1)
+		start := time.Now()
 		err := connect()
+		r.log.event("attempt ended duration=%s reason=%s cancelled=%t", time.Since(start).Round(time.Millisecond), debugReason(err), ctx.Err() != nil)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -97,6 +102,7 @@ func (r *recovery) supervise(ctx context.Context, strict bool, connect func() er
 			delay = time.Second
 		}
 		r.attempts++
+		r.log.event("reconnect attempt=%d delay=%s", r.attempts, delay)
 		r.report(fmt.Sprintf("CSQ reconnecting (attempt %d in %s): %s", r.attempts, delay, err))
 		wait(ctx, delay)
 		delay = min(30*time.Second, 2*delay)

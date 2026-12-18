@@ -47,6 +47,7 @@ func diagnose(parent context.Context, name string, s session, tx, rx *countedWri
 	for _, dst := range []string{s.dns, "1.1.1.1", "208.67.222.222"} {
 		b, e := exec.CommandContext(ctx, "/sbin/route", "-n", "get", dst).Output()
 		if e != nil || !routeMatches(string(b), name) {
+			stats.log.event("diagnostics route mismatch; skipping checks")
 			fmt.Println("Unexpected route for", dst, "— skipping probes")
 			return
 		}
@@ -60,6 +61,7 @@ func diagnose(parent context.Context, name string, s session, tx, rx *countedWri
 		if path == "/usr/bin/dscacheutil" {
 			ok = ok && strings.Contains(string(b), "ip_address: ")
 		}
+		stats.log.event("diagnostics %s ok=%t", label, ok)
 		if ok {
 			fmt.Println(label, "OK")
 		} else if e == nil {
@@ -87,6 +89,7 @@ func diagnose(parent context.Context, name string, s session, tx, rx *countedWri
 	dnsctx, stop := context.WithTimeout(ctx, 5*time.Second)
 	ips, e := resolver.LookupIP(dnsctx, "ip4", "example.com.")
 	stop()
+	stats.log.event("diagnostics VPN DNS ok=%t", e == nil && len(ips) > 0)
 	if e == nil && len(ips) > 0 {
 		fmt.Println("VPN DNS OK")
 	} else {

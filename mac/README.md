@@ -58,10 +58,30 @@ If VK does not open, use the authorization address printed in Terminal. If VK re
 
 Normal `tun` sessions, including Start.command and `--foreground`, recover automatically once the tunnel is established. Use `csq-socks status` to see the current phase and retry count. Use `csq-socks down` to cancel recovery and restore normal routing. The initial connection still reports setup failures. Explicit `--diagnose` sessions stop on failure so you can inspect the console.
 
+- After sleep, the launcher checks for wake once a second using macOS clocks. It refreshes relay routes and sends up to three tunnel DNS probes two seconds apart. Fresh incoming IPv4 traffic keeps the current engine running. If there are no replies after the six-second check, automatic reconnection starts. Engine shutdown, Wi-Fi availability and the new handshake can add time. Use `csq-socks tun --debug` to record wake events and probe outcomes.
 - The engine handles individual relay retries and keepalives. The launcher checks the physical interface, IPv4 address and gateway every 10 seconds. Two consecutive changes from the original path trigger reconnection. Every 30 seconds it checks the IPv4 split routes and refreshes the list of active UDP relays.
 - If packets go out without replies or no workers remain, the launcher sends up to three DNS probes for `example.com` through the engine, spaced 10 seconds apart. Any returning IPv4 traffic clears the suspicion. An idle tunnel with active workers needs no extra probes.
 - After an engine exit, session change or sustained outage, the launcher retries after 1, 2, 4, 8, 16 and then 30 seconds between attempts. Two minutes on an established session reset the delay. The launcher reuses the current credentials. Explicit authentication or protocol rejection ends the session. Run `csq-socks` to replace expired credentials.
 - The launcher keeps the existing tunnel and DNS settings during ordinary engine replacement when possible. Traffic can pause and open connections may need to be reopened. A changed tunnel address or DNS configuration can require a new interface. There is no kill switch.
+
+## Debug a dropped connection
+
+If connected, run `csq-socks down` and wait for the session to stop. Start a new background session with logging enabled.
+
+```sh
+csq-socks tun --debug
+```
+
+You can also run `bash Start.command tun --debug` in `mac/rebuilt/`. Wait for the background message before closing Terminal. Automatic recovery stays enabled. After a drop, note the time and run these commands before restarting the VPN.
+
+```sh
+csq-socks status
+csq-socks logs
+```
+
+The second command prints up to 200 lines from the current log. To watch live, use `sudo tail -F /var/log/csq-mac/debug.log`. Control-C stops the viewer. To save an excerpt, run `csq-socks logs > "$HOME/Desktop/csq-debug.txt"`.
+
+The log includes timestamped connection phases, engine warnings, DNS and HTTPS check results, relay counts, 10-second health samples and retry delays. It excludes raw engine output, credentials and packet contents. Review timestamps, interface names and traffic counts before sharing. The root-only log rotates at 2 MiB and retains one backup called `debug.log.1`. Administrators can read logs from previous debug sessions on the same Mac. Normal `csq-socks tun` leaves logging off and preserves existing logs.
 
 ## Verify connectivity
 

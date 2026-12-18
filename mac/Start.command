@@ -11,8 +11,8 @@ if [[ $# -eq 0 ]]; then
     set -- tun
 fi
 case "$*" in
-    tun|"tun --foreground"|"tun --manual"|"tun --diagnose"|check|down|status|cleanup) ;;
-    *) echo "Usage: bash Start.command [tun [--manual | --diagnose | --foreground] | check | down | status | cleanup]" >&2; exit 2 ;;
+    tun|"tun --debug"|"tun --foreground"|"tun --manual"|"tun --diagnose"|check|logs|down|status|cleanup) ;;
+    *) echo "Usage: bash Start.command [tun [--debug | --manual | --diagnose | --foreground] | check | logs | down | status | cleanup]" >&2; exit 2 ;;
 esac
 bins=(./csq-mac ./client-2.5.3)
 for f in "${bins[@]}" ./SHA256SUMS; do

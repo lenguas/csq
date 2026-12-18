@@ -19,6 +19,7 @@ type startup struct {
 	Profile profile
 	UserID  string
 	Save    bool
+	Debug   bool
 }
 
 // Keep credentials off the command line and pass the existing flock to the

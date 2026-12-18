@@ -28,7 +28,7 @@ func TestBackground(t *testing.T) {
 		}
 		defer lock.Close()
 		var cfg startup
-		if json.NewDecoder(os.Stdin).Decode(&cfg) != nil || cfg.Profile.Token != "dummy" || syscall.Getpgrp() != os.Getpid() {
+		if json.NewDecoder(os.Stdin).Decode(&cfg) != nil || !cfg.Debug || cfg.Profile.Token != "dummy" || syscall.Getpgrp() != os.Getpid() {
 			t.Fatal("worker handoff failed")
 		}
 		if !cfg.Save {
@@ -42,10 +42,16 @@ func TestBackground(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer closeControl()
+		log, e := openDebug(filepath.Join(dir, "debug.log"), debugLimit)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer log.close()
 		fmt.Fprintln(os.Stdout, "diagnostics complete")
 		fmt.Fprintln(os.Stdout, started)
 		os.Stdout.Close()
 		<-ctx.Done()
+		log.event("post-detach disconnect")
 		return
 	case "launcher":
 		lock, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
@@ -60,7 +66,7 @@ func TestBackground(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestBackground$")
 			cmd.Env = append(os.Environ(), "CSQ_TEST_ROLE=worker")
 			var out bytes.Buffer
-			e = background(cmd, lock, startup{Profile: profile{Token: "dummy"}, Save: ok}, &out)
+			e = background(cmd, lock, startup{Profile: profile{Token: "dummy"}, Save: ok, Debug: true}, &out)
 			if !ok {
 				if e == nil || !strings.Contains(out.String(), "simulated startup failure") {
 					t.Fatal(e, out.String())
@@ -99,6 +105,10 @@ func TestBackground(t *testing.T) {
 	}
 	for i := 0; i < 200; i++ {
 		if try() == nil {
+			data, e := os.ReadFile(filepath.Join(dir, "debug.log"))
+			if e != nil || !strings.Contains(string(data), "post-detach disconnect") {
+				t.Fatal("no post-detach log", e)
+			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

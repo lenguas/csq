@@ -73,6 +73,8 @@ const usage = `csq-socks for Apple Silicon (use ./csq-socks inside mac/rebuilt)
   csq-socks                    Enter or replace the saved link and VK sign-in
   csq-socks check              Check engine startup and temporary utun
   csq-socks tun                Connect in background with automatic recovery
+  csq-socks tun --debug        Connect and keep a private rotating debug log
+  csq-socks logs               Print the latest 200 debug lines
   csq-socks tun --foreground   Keep running in Terminal until Ctrl-C
   csq-socks tun --diagnose     Run in foreground and stop if no IPv4 replies arrive
   csq-socks tun --manual       Paste an existing VK token without opening a browser
@@ -112,7 +114,8 @@ func run() error {
 	strictChecks := mode == "tun" && len(os.Args) == 3 && os.Args[2] == "--diagnose"
 	worker := mode == "_worker"
 	foreground := mode == "tun" && len(os.Args) == 3 && os.Args[2] == "--foreground"
-	if !foreground && !manual && !strictChecks && len(os.Args) != 2 {
+	debug := mode == "tun" && len(os.Args) == 3 && os.Args[2] == "--debug"
+	if !debug && !foreground && !manual && !strictChecks && len(os.Args) != 2 {
 		return errors.New(usage)
 	}
 	switch mode {
@@ -131,7 +134,7 @@ func run() error {
 		if os.Geteuid() != 0 {
 			return errors.New("invalid worker")
 		}
-	case "check", "tun", "cleanup", "status", "down":
+	case "check", "tun", "logs", "cleanup", "status", "down":
 	default:
 		return errors.New(usage)
 	}
@@ -141,6 +144,12 @@ func run() error {
 			return err
 		}
 		return syscall.Exec("/usr/bin/sudo", append([]string{"sudo", "--", exe}, os.Args[1:]...), os.Environ())
+	}
+	if mode == "logs" {
+		if _, err := os.Stat(debugPath); os.IsNotExist(err) {
+			return errors.New("no debug log yet. Start with csq-socks tun --debug")
+		}
+		return syscall.Exec("/usr/bin/tail", []string{"tail", "-n", "200", debugPath}, os.Environ())
 	}
 	if mode == "status" || mode == "down" {
 		msg, e := control(controlPath, mode)
@@ -238,6 +247,7 @@ func run() error {
 		}
 		cfg.Save = loadErr == nil && cfg.Profile != saved
 		cfg.UserID = tok.UserID
+		cfg.Debug = debug
 		if !foreground && !strictChecks {
 			child := exec.Command(exe, "_worker")
 			child.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "SUDO_UID=" + strconv.FormatUint(uid, 10), "SUDO_GID=" + strconv.FormatUint(gid, 10)}
@@ -247,8 +257,18 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
 	var r recovery
+	if cfg.Debug {
+		r.log, e = openDebug(debugPath, debugLimit)
+		if e != nil {
+			return fmt.Errorf("cannot open debug log: %w", e)
+		}
+		defer r.log.close()
+		r.log.event("session start pid=%d", os.Getpid())
+		defer r.log.event("session closed")
+		fmt.Println("Debug logging enabled:", debugPath, "— read with csq-socks logs")
+	}
 	r.status.Store("CSQ connecting")
-	closeControl, e := serveControl(controlPath, r.summary, stop)
+	closeControl, e := serveControl(controlPath, r.summary, func() { r.log.event("disconnect requested via down"); stop() })
 	if e != nil {
 		return e
 	}
@@ -258,6 +278,7 @@ func run() error {
 	return r.supervise(ctx, strictChecks, func() error {
 		path, err := readPath(ctx)
 		if err != nil {
+			r.log.event("physical path unavailable")
 			return err
 		}
 		return r.connect(ctx, &lease, path, engine, exe, cred, &cfg, c, tok, worker, strictChecks)
@@ -272,7 +293,8 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred.Credential, Setpgid: true}
 	cmd.Dir = "/"
 	cmd.Env = []string{"CSQ_INTERFACE=" + iface, "CSQTT_PASSWORD=" + c.Password, "PATH=/usr/bin:/bin"}
-	var stats engineStats
+	stats := engineStats{log: r.log}
+	r.log.event("engine launching interface=%s gateway_present=%t", iface, path.gateway != "")
 	cmd.Env = append(cmd.Env, "CSQTT_EVENTS=1")
 	input, e := cmd.StdinPipe()
 	if e != nil {
@@ -287,14 +309,23 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 		return e
 	}
 	exited := make(chan struct{})
-	go func() { cmd.Wait(); writer.Close(); close(exited) }()
-	defer stopEngine(input, exited, cmd.Process.Kill, 5*time.Second)
+	go func() {
+		cmd.Wait()
+		r.log.event("engine exit code=%d", cmd.ProcessState.ExitCode())
+		writer.Close()
+		close(exited)
+	}()
+	defer func() {
+		r.log.event("stopping engine")
+		stopEngine(input, exited, cmd.Process.Kill, 5*time.Second)
+	}()
 	ready := make(chan session, 1)
 	failed := make(chan error, 1)
 	go monitorEngine(reader, ready, failed, &stats)
 	if _, e = io.WriteString(input, tok.bootLine()); e != nil {
 		return e
 	}
+	r.log.event("waiting for engine handshake")
 	fmt.Println("Connecting via", iface, "…")
 	var s session
 	select {
@@ -305,6 +336,7 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	case <-time.After(2 * time.Minute):
 		return errors.New("connection timed out")
 	case s = <-ready:
+		r.log.event("engine ready")
 	}
 	if cfg.Save {
 		cfg.Save = false
@@ -322,12 +354,14 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	udp.SetReadBuffer(1 << 20)
 	udp.SetWriteBuffer(1 << 20)
 	pins := newRelayPins(iface, physicalGateway)
+	pins.log = r.log
 	defer pins.close()
 	hosts := pins.refresh(ctx, cmd.Process.Pid)
 	fmt.Printf("Active UDP relay addresses %d, scoped routes %d via %s\n", len(hosts), len(pins.owned), iface)
 	{
 		fmt.Println("Testing the relay before changing routes…")
 		ok := probeEngine(ctx, udp, s)
+		r.log.event("relay DNS before route setup ok=%t", ok)
 		fmt.Printf("Before routes, DNS response via engine: %t\n", ok)
 		stats.report()
 		if ctx.Err() != nil {
@@ -339,7 +373,9 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 		default:
 		}
 	}
+	r.log.event("configuring tunnel existing=%t invalid=%t", lease.dev != nil, lease.invalid)
 	if e = lease.ensure(s); e != nil {
+		r.log.event("tunnel configuration failed")
 		return e
 	}
 	dev := lease.dev
@@ -347,8 +383,10 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	tx, rx := &countedWriter{Writer: udp}, &countedWriter{Writer: dev}
 
 	{
-		checkRelayPaths(ctx, iface, hosts)
+		verified := checkRelayPaths(ctx, iface, hosts)
+		r.log.event("relay paths verified=%d total=%d", verified, len(hosts))
 		ok := probeEngine(ctx, udp, s)
+		r.log.event("relay DNS after route setup ok=%t", ok)
 		fmt.Printf("After routes, DNS response via engine: %t\n", ok)
 		stats.report()
 		if ctx.Err() != nil {
@@ -368,7 +406,11 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	if !worker {
 		fmt.Println("Ctrl-C disconnects.")
 	}
-	ticker := time.NewTicker(10 * time.Second)
+	var wake wakeCheck
+	wake.observe(sleepTotal())
+	const normalInterval = 10 * time.Second
+	nextHealth := time.Now().Add(normalInterval)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var healthCheck health
 	var ticks int
@@ -384,22 +426,71 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 			if strictChecks {
 				continue
 			}
+			slept := wake.observe(sleepTotal())
+			if slept > 0 || wake.sent > 0 {
+				if slept > 0 {
+					r.log.event("wake detected sleep=%s", slept.Round(time.Second))
+					r.status.Store("CSQ checking tunnel after wake")
+				}
+				send, healthy, err := wake.step(time.Now(), rx.packets.Load())
+				if err != nil {
+					r.log.event("wake probes unanswered; replacing engine")
+					r.status.Store("CSQ restarting engine after wake")
+					return err
+				}
+				if healthy {
+					r.log.event("fresh return traffic after wake")
+					healthCheck = health{tx: tx.packets.Load(), rx: rx.packets.Load()}
+					nextHealth = time.Now().Add(normalInterval)
+					if !routeWarning {
+						r.status.Store(r.activeSummary(dev.Name(), path, s))
+					}
+				}
+				if send {
+					// Restart the tick after measuring the deadline to avoid an extra second of scheduling jitter.
+					ticker.Reset(time.Second)
+					r.log.event("wake DNS probe %d/3", wake.sent)
+					if _, err := udp.Write(dnsPacket(s)); err != nil {
+						return err
+					}
+					if wake.sent == 1 {
+						pins.refresh(ctx, cmd.Process.Pid)
+						routeWarning = repairRoutes(ctx, command, dev.Name()) != nil
+						if routeWarning {
+							r.report("CSQ route repair failed after wake. Check for another VPN.")
+						}
+					}
+				}
+				continue
+			}
+			if time.Now().Before(nextHealth) {
+				continue
+			}
+			nextHealth = nextHealth.Add(normalInterval)
+			if nextHealth.Before(time.Now()) {
+				nextHealth = time.Now().Add(normalInterval)
+			}
 			current, err := readPath(ctx)
 			v := stats.latest.Load()
 			wasProbing := healthCheck.missed > 0
 			probe, problem := healthCheck.sample(err != nil || current != path, tx.packets.Load(), rx.packets.Load(), v != nil && v.Active == 0)
+			r.log.event("health tx_packets=%d rx_packets=%d workers=%s path_ok=%t interface_changed=%t address_changed=%t gateway_changed=%t missed=%d", tx.packets.Load(), rx.packets.Load(), stats.summary(), err == nil, current.iface != path.iface, current.address != path.address, current.gateway != path.gateway, healthCheck.missed)
 			if problem != nil {
+				r.log.event("health check failed reason=%s", debugReason(problem))
 				return problem
 			}
 			if wasProbing && !probe && !routeWarning {
+				r.log.event("return traffic resumed")
 				r.status.Store(r.activeSummary(dev.Name(), path, s))
 			}
 			ticks++
 			if ticks%3 == 0 {
 				if err := repairRoutes(ctx, command, dev.Name()); err != nil {
+					r.log.event("IPv4 route check or repair failed")
 					routeWarning = true
 					r.report("CSQ route repair failed. Check for another VPN.")
 				} else if routeWarning {
+					r.log.event("IPv4 routes restored")
 					routeWarning = false
 					r.status.Store(r.activeSummary(dev.Name(), path, s))
 				}
@@ -409,6 +500,7 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 			}
 			if probe {
 				r.status.Store(fmt.Sprintf("CSQ checking for return traffic on %s (probe %d/3)", dev.Name(), healthCheck.missed))
+				r.log.event("sending tunnel DNS probe %d/3", healthCheck.missed)
 				if _, err := udp.Write(dnsPacket(s)); err != nil {
 					return err
 				}
@@ -419,6 +511,7 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 				if _, err := fmt.Fprintln(os.Stdout, started); err != nil {
 					return err
 				}
+				r.log.event("startup diagnostics complete; continuing in background")
 				r.detached = true
 				os.Stdout.Close()
 			}
@@ -427,6 +520,7 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 		case e := <-failed:
 			return e
 		case e := <-errorsCh:
+			r.log.event("packet forwarding stopped reason=%s", debugReason(e))
 			if !strictChecks {
 				lease.invalid = true
 			}
@@ -496,6 +590,7 @@ func monitorEngine(r io.Reader, ready chan<- session, failed chan<- error, stats
 	if scanner.Err() != nil {
 		reason = errors.New("engine output error")
 	}
+	stats.log.event("engine monitor stopped reason=%s", debugReason(reason))
 	failed <- reason
 	io.Copy(io.Discard, r)
 }

@@ -19,8 +19,11 @@ type snapshot struct {
 	Down   uint64 `json:"bytes_down"`
 }
 type engineStats struct {
-	latest atomic.Pointer[snapshot]
-	hint   atomic.Pointer[string]
+	log      *debugLog
+	updated  atomic.Int64
+	warnings atomic.Uint64
+	latest   atomic.Pointer[snapshot]
+	hint     atomic.Pointer[string]
 }
 
 func (e *engineStats) observe(line string) {
@@ -36,16 +39,27 @@ func (e *engineStats) observe(line string) {
 	} {
 		if strings.Contains(line, pair[0]) {
 			hint := pair[1]
-			e.hint.Store(&hint)
+			e.warnings.Add(1)
+			if prev := e.hint.Swap(&hint); prev == nil || *prev != hint {
+				e.log.event("engine warning=%s", hint)
+			}
 			break
 		}
 	}
 	if raw, ok := strings.CutPrefix(line, "__CSQTT_EVENT__|STATS|"); ok {
 		var s snapshot
 		if json.Unmarshal([]byte(raw), &s) == nil {
+			e.updated.Store(time.Now().Unix())
 			e.latest.Store(&s)
 		}
 	}
+}
+func (e *engineStats) summary() string {
+	s := e.latest.Load()
+	if s == nil {
+		return "unknown"
+	}
+	return fmt.Sprintf("%d bytes_up=%d bytes_down=%d stats_age_s=%d warnings=%d", s.Active, s.Up, s.Down, time.Now().Unix()-e.updated.Load(), e.warnings.Load())
 }
 func (e *engineStats) report() {
 	if h := e.hint.Load(); h != nil {
