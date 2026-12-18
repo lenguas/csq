@@ -50,34 +50,48 @@ func relayRoute(run runner, iface, gw, host, op string) error {
 
 // Keep host routes scoped to physical-interface sockets. Never replace or
 // delete a pre-existing route. Clean up only the ones we successfully added.
-func pinRelays(run runner, iface, gw string, hosts []string) (func(), int) {
-	var added []string
-	for _, host := range hosts {
-		if err := relayRoute(run, iface, gw, host, "add"); err == nil {
-			added = append(added, host)
-		}
-	}
-	return func() {
-		for _, host := range added {
-			if err := relayRoute(run, iface, gw, host, "delete"); err != nil {
-				fmt.Println("Could not remove one physical relay route")
-			}
-		}
-	}, len(added)
+type relayPins struct {
+	iface, gw string
+	owned     map[string]bool
+	run       runner
 }
 
-func prepareRelays(ctx context.Context, pid int, iface, gw string) (func(), []string) {
+func newRelayPins(iface, gw string) *relayPins {
+	return &relayPins{iface, gw, make(map[string]bool), command}
+}
+func (p *relayPins) sync(hosts []string) {
+	if p.gw == "" {
+		return
+	}
+	live := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		live[host] = true
+		if !p.owned[host] && relayRoute(p.run, p.iface, p.gw, host, "add") == nil {
+			p.owned[host] = true
+		}
+	}
+	for host := range p.owned {
+		if !live[host] && relayRoute(p.run, p.iface, p.gw, host, "delete") == nil {
+			delete(p.owned, host)
+		}
+	}
+}
+func (p *relayPins) close() {
+	p.sync(nil)
+	if len(p.owned) > 0 {
+		fmt.Println("Could not remove all physical relay routes")
+	}
+}
+func (p *relayPins) refresh(ctx context.Context, pid int) []string {
 	sub, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(sub, "/usr/sbin/lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-i4UDP", "-Fn").Output()
 	hosts := relayPeers(string(out))
-	if err != nil || len(hosts) == 0 || gw == "" {
-		fmt.Println("No relay routes added. Physical gateway or active UDP endpoints unavailable.")
-		return func() {}, nil
+	// A transient lsof failure or a worker handover is not proof the old routes are obsolete.
+	if err == nil && len(hosts) > 0 {
+		p.sync(hosts)
 	}
-	cleanup, n := pinRelays(command, iface, gw, hosts)
-	fmt.Printf("Active UDP relay addresses %d, new scoped routes %d via %s\n", len(hosts), n, iface)
-	return cleanup, hosts
+	return hosts
 }
 
 func checkRelayPaths(ctx context.Context, iface string, hosts []string) {

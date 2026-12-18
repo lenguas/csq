@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -73,7 +72,7 @@ const lockPath = "/var/run/csq-mac.lock"
 const usage = `csq-socks for Apple Silicon (use ./csq-socks inside mac/rebuilt)
   csq-socks                    Enter or replace the saved link and VK sign-in
   csq-socks check              Check engine startup and temporary utun
-  csq-socks tun                Connect in background after startup diagnostics
+  csq-socks tun                Connect in background with automatic recovery
   csq-socks tun --foreground   Keep running in Terminal until Ctrl-C
   csq-socks tun --diagnose     Run in foreground and stop if no IPv4 replies arrive
   csq-socks tun --manual       Paste an existing VK token without opening a browser
@@ -168,16 +167,11 @@ func run() error {
 	if mode == "cleanup" {
 		return removeDNS()
 	}
-	out, e := exec.Command("/sbin/route", "-n", "get", "default").Output()
+	initial, e := readPath(context.Background())
 	if e != nil {
 		return e
 	}
-	m := regexp.MustCompile(`(?m)^\s*interface:\s*(en[0-9]+)\s*$`).FindSubmatch(out)
-	if m == nil {
-		return errors.New("expected a Wi-Fi or Ethernet default route (enN). Disconnect other VPNs first")
-	}
-	iface := string(m[1])
-	physicalGateway := gateway(string(out))
+	iface := initial.iface
 	exe, e := executablePath()
 	if e != nil {
 		return e
@@ -252,6 +246,26 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
+	var r recovery
+	r.status.Store("CSQ connecting")
+	closeControl, e := serveControl(controlPath, r.summary, stop)
+	if e != nil {
+		return e
+	}
+	defer closeControl()
+	var lease tunnelLease
+	defer lease.close()
+	return r.supervise(ctx, strictChecks, func() error {
+		path, err := readPath(ctx)
+		if err != nil {
+			return err
+		}
+		return r.connect(ctx, &lease, path, engine, exe, cred, &cfg, c, tok, worker, strictChecks)
+	}, waitRetry)
+}
+
+func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physicalPath, engine, exe string, cred *syscall.SysProcAttr, cfg *startup, c conn, tok vkToken, worker, strictChecks bool) error {
+	iface, physicalGateway := path.iface, path.gateway
 	var salt [8]byte
 	rand.Read(salt[:])
 	cmd := exec.Command(engine, "--peer", net.JoinHostPort(c.Host, c.Port), "--vk-hash-mode", "auto_js", "--vk-auth-mode", "auto_js", "-n", "10", "--listen", "127.0.0.1:0", "--gen", strconv.FormatInt(time.Now().UnixMilli(), 10), "--salt", fmt.Sprintf("%x", salt))
@@ -293,17 +307,13 @@ func run() error {
 	case s = <-ready:
 	}
 	if cfg.Save {
+		cfg.Save = false
 		if _, err := exchangeKey(exe, cred, keyRequest{Op: saveItem, Value: cfg.Profile}); err != nil {
 			fmt.Println("Could not save this connection in Keychain.", err)
 		} else {
 			fmt.Println("Saved connection and VK sign-in in your Mac Keychain.")
 		}
 	}
-	dev, e := openTunnel()
-	if e != nil {
-		return e
-	}
-	defer dev.Close()
 	udp, e := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: s.port})
 	if e != nil {
 		return e
@@ -311,8 +321,10 @@ func run() error {
 	defer udp.Close()
 	udp.SetReadBuffer(1 << 20)
 	udp.SetWriteBuffer(1 << 20)
-	release, hosts := prepareRelays(ctx, cmd.Process.Pid, iface, physicalGateway)
-	defer release()
+	pins := newRelayPins(iface, physicalGateway)
+	defer pins.close()
+	hosts := pins.refresh(ctx, cmd.Process.Pid)
+	fmt.Printf("Active UDP relay addresses %d, scoped routes %d via %s\n", len(hosts), len(pins.owned), iface)
 	{
 		fmt.Println("Testing the relay before changing routes…")
 		ok := probeEngine(ctx, udp, s)
@@ -327,14 +339,13 @@ func run() error {
 		default:
 		}
 	}
-	errorsCh := make(chan error, 2)
-	tx, rx := &countedWriter{Writer: udp}, &countedWriter{Writer: dev}
-
-	cleanup, e := configure(command, dev.Name(), s)
-	if e != nil {
+	if e = lease.ensure(s); e != nil {
 		return e
 	}
-	defer cleanup()
+	dev := lease.dev
+	errorsCh := make(chan error, 3)
+	tx, rx := &countedWriter{Writer: udp}, &countedWriter{Writer: dev}
+
 	{
 		checkRelayPaths(ctx, iface, hosts)
 		ok := probeEngine(ctx, udp, s)
@@ -344,24 +355,24 @@ func run() error {
 			return nil
 		}
 	}
-	go func() { errorsCh <- forward(tx, dev, true) }()
-	go func() { errorsCh <- forward(rx, udp, false) }()
+	stopPumps := lease.startPumps(udp, tx, rx, errorsCh)
+	defer stopPumps()
 	var onFailure chan<- error
 	if strictChecks {
 		onFailure = errorsCh
 	}
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	summary := fmt.Sprintf("CSQ active on %s via %s, DNS %s. Status does not retest connectivity.", dev.Name(), iface, s.dns)
-	closeControl, e := serveControl(controlPath, summary, stop)
-	if e != nil {
-		return e
-	}
-	defer closeControl()
+	r.active(dev.Name(), path, s)
 	fmt.Println("Routes installed on", dev.Name(), "with DNS", s.dns, "— checking connectivity.")
 	if !worker {
 		fmt.Println("Ctrl-C disconnects.")
 	}
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	var healthCheck health
+	var ticks int
+	var routeWarning bool
 	checked := make(chan struct{})
 	go func() {
 		diagnose(probeCtx, dev.Name(), s, tx, rx, &stats, onFailure)
@@ -369,12 +380,46 @@ func run() error {
 	}()
 	for {
 		select {
+		case <-ticker.C:
+			if strictChecks {
+				continue
+			}
+			current, err := readPath(ctx)
+			v := stats.latest.Load()
+			wasProbing := healthCheck.missed > 0
+			probe, problem := healthCheck.sample(err != nil || current != path, tx.packets.Load(), rx.packets.Load(), v != nil && v.Active == 0)
+			if problem != nil {
+				return problem
+			}
+			if wasProbing && !probe && !routeWarning {
+				r.status.Store(r.activeSummary(dev.Name(), path, s))
+			}
+			ticks++
+			if ticks%3 == 0 {
+				if err := repairRoutes(ctx, command, dev.Name()); err != nil {
+					routeWarning = true
+					r.report("CSQ route repair failed. Check for another VPN.")
+				} else if routeWarning {
+					routeWarning = false
+					r.status.Store(r.activeSummary(dev.Name(), path, s))
+				}
+			}
+			if probe || ticks%3 == 0 {
+				pins.refresh(ctx, cmd.Process.Pid)
+			}
+			if probe {
+				r.status.Store(fmt.Sprintf("CSQ checking for return traffic on %s (probe %d/3)", dev.Name(), healthCheck.missed))
+				if _, err := udp.Write(dnsPacket(s)); err != nil {
+					return err
+				}
+			}
 		case <-checked:
 			checked = nil
-			if worker && ctx.Err() == nil {
+			if worker && !r.detached && ctx.Err() == nil {
 				if _, err := fmt.Fprintln(os.Stdout, started); err != nil {
 					return err
 				}
+				r.detached = true
 				os.Stdout.Close()
 			}
 		case <-ctx.Done():
@@ -382,6 +427,9 @@ func run() error {
 		case e := <-failed:
 			return e
 		case e := <-errorsCh:
+			if !strictChecks {
+				lease.invalid = true
+			}
 			return e
 		}
 	}
@@ -411,25 +459,29 @@ func monitorEngine(r io.Reader, ready chan<- session, failed chan<- error, stats
 	scanner.Buffer(make([]byte, 65536), 1<<20)
 	var s session
 	sent := false
-	reason := errors.New("engine stopped")
+	var reason error = errors.New("engine stopped")
 	for scanner.Scan() {
 		line := scanner.Text()
 		stats.observe(line)
-		if strings.Contains(line, "[ФАТАЛ]") {
-			switch {
-			case strings.Contains(line, "API 5:"):
-				reason = errors.New("VK rejected this token. Run csq-socks without sudo to enter fresh credentials")
-			case strings.Contains(line, "API 14:"):
-				reason = errors.New("VK requested a CAPTCHA. Sign in at vk.com in your browser and retry later")
-			case strings.Contains(line, "API 17:"):
-				reason = errors.New("VK requested account verification. Complete it at vk.com before reconnecting")
-			default:
-				reason = errors.New("engine failed during setup. Check your server link and network")
-			}
+		if strings.Contains(line, "FATAL_PROTOCOL") {
+			reason = authFailure("server protocol mismatch")
 			break
 		}
 		if strings.Contains(line, "FATAL_AUTH") {
-			reason = errors.New("authentication failed")
+			reason = authFailure("authentication failed")
+			break
+		}
+		if strings.Contains(line, "[ФАТАЛ]") {
+			switch {
+			case strings.Contains(line, "API 5:"):
+				reason = authFailure("VK rejected this token. Run csq-socks without sudo to enter fresh credentials")
+			case strings.Contains(line, "API 14:"):
+				reason = authFailure("VK requested a CAPTCHA. Sign in at vk.com in your browser and retry later")
+			case strings.Contains(line, "API 17:"):
+				reason = authFailure("VK requested account verification. Complete it at vk.com before reconnecting")
+			default:
+				reason = errors.New("engine failed during setup. Check your server link and network")
+			}
 			break
 		}
 		old := s

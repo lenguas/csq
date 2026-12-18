@@ -16,7 +16,7 @@ import (
 const controlPath = "/var/run/csq-mac/control.sock"
 
 // Called only while holding the exclusive launcher lock in /var/run.
-func serveControl(path, summary string, stop context.CancelFunc) (func(), error) {
+func serveControl(path string, summary func() string, stop context.CancelFunc) (func(), error) {
 	dir := filepath.Dir(path)
 	if e := os.Mkdir(dir, 0700); e != nil && !os.IsExist(e) {
 		return nil, e
@@ -54,7 +54,7 @@ func serveControl(path, summary string, stop context.CancelFunc) (func(), error)
 			if e == nil {
 				switch string(data) {
 				case "status":
-					fmt.Fprintln(c, summary)
+					fmt.Fprintln(c, summary())
 				case "down":
 					fmt.Fprintln(c, "Disconnect requested.")
 					stop()

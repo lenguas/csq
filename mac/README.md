@@ -54,6 +54,15 @@ The launcher stores one profile under **CSQ Mac VPN** in each user's login Keych
 
 If VK does not open, use the authorization address printed in Terminal. If VK returns `silent_token`, the launcher retries once. Type `open` at the hidden VK prompt to reopen authorization. The final address must contain `access_token` and `expires_in=0`. The VK token grants broad account access.
 
+## Automatic recovery
+
+Normal `tun` sessions, including Start.command and `--foreground`, recover automatically once the tunnel is established. Use `csq-socks status` to see the current phase and retry count. Use `csq-socks down` to cancel recovery and restore normal routing. The initial connection still reports setup failures. Explicit `--diagnose` sessions stop on failure so you can inspect the console.
+
+- The engine handles individual relay retries and keepalives. The launcher checks the physical interface, IPv4 address and gateway every 10 seconds. Two consecutive changes from the original path trigger reconnection. Every 30 seconds it checks the IPv4 split routes and refreshes the list of active UDP relays.
+- If packets go out without replies or no workers remain, the launcher sends up to three DNS probes for `example.com` through the engine, spaced 10 seconds apart. Any returning IPv4 traffic clears the suspicion. An idle tunnel with active workers needs no extra probes.
+- After an engine exit, session change or sustained outage, the launcher retries after 1, 2, 4, 8, 16 and then 30 seconds between attempts. Two minutes on an established session reset the delay. The launcher reuses the current credentials. Explicit authentication or protocol rejection ends the session. Run `csq-socks` to replace expired credentials.
+- The launcher keeps the existing tunnel and DNS settings during ordinary engine replacement when possible. Traffic can pause and open connections may need to be reopened. A changed tunnel address or DNS configuration can require a new interface. There is no kill switch.
+
 ## Verify connectivity
 
 The console checks DNS before and after installing routes, then tests HTTPS to 1.1.1.1 and example.com, VPN DNS and macOS DNS. Normal sessions stay open after failed checks. A route installation message alone does not confirm connectivity. Check that both HTTPS requests and both DNS tests succeed and the incoming packet count is positive. Check your public exit IP and DNS separately before relying on the connection for privacy.
@@ -76,7 +85,7 @@ For a per-user installation use `$HOME/.local` in place of `/usr/local` and omit
 
 ## Limitations
 
-There is no kill switch. Normal networking can resume when the tunnel stops. The client adds two IPv4 /1 routes. It attempts to drop IPv6 using two IPv6 /1 routes. More specific routes, local networks, interface-bound apps and scoped DNS can bypass these settings. The first server DNS address is used with 1.1.1.1 as a fallback when absent. The engine's own DNS, VK and relay connections use the physical interface. Reconnect after sleep or a network change. This is a command-line port with no automatic startup.
+There is no kill switch. Normal networking can resume when the tunnel stops. The client adds two IPv4 /1 routes. It attempts to drop IPv6 using two IPv6 /1 routes. More specific routes, local networks, interface-bound apps and scoped DNS can bypass these settings. The first server DNS address is used with 1.1.1.1 as a fallback when absent. The engine's own DNS, VK and relay connections use the physical interface. After sleep or a network change, check recovery with `csq-socks status`. This is a command-line port with no automatic startup.
 
 ## Source and licenses
 

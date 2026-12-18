@@ -89,7 +89,7 @@ func TestControl(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "s")
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	closeSocket, e := serveControl(path, "utun5", stop)
+	closeSocket, e := serveControl(path, func() string { return "utun5" }, stop)
 	if e != nil {
 		t.Fatal(e)
 	}

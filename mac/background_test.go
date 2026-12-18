@@ -37,7 +37,7 @@ func TestBackground(t *testing.T) {
 		}
 		ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
 		defer stop()
-		closeControl, e := serveControl(sock, "test session", stop)
+		closeControl, e := serveControl(sock, func() string { return "test session" }, stop)
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -27,8 +27,13 @@ func TestPhysicalRelays(t *testing.T) {
 		}
 		return commandResult(path, a, a[2]+" host "+a[7]+": gateway "+a[8], nil)
 	}
-	cleanup, n := pinRelays(run, "en0", "192.168.1.1", peers)
-	cleanup()
+	pins := newRelayPins("en0", "192.168.1.1")
+	pins.run = run
+	pins.sync(peers)
+	n := len(pins.owned)
+	pins.sync(peers)
+	pins.sync(peers[1:])
+	pins.close()
 	if n != 1 || len(deleted) != 1 || deleted[0] != peers[0] {
 		t.Fatal("route ownership")
 	}
