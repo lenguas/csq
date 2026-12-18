@@ -70,17 +70,17 @@ func hiddenLine(r io.Reader) (string, error) {
 }
 
 const lockPath = "/var/run/csq-mac.lock"
-const usage = `csq-mac for Apple Silicon
-  ./csq-mac                    Enter or replace the saved link and VK sign-in
-  ./csq-mac check              Check engine startup and temporary utun
-  ./csq-mac tun                Connect in background after startup diagnostics
-  ./csq-mac tun --foreground   Keep running in Terminal until Ctrl-C
-  ./csq-mac tun --diagnose     Run in foreground and stop if no IPv4 replies arrive
-  ./csq-mac tun --manual       Paste an existing VK token without opening a browser
-  ./csq-mac status             Show active tunnel settings
-  ./csq-mac down               Request a clean disconnect
-  ./csq-mac cleanup            Remove a leftover DNS entry after an interrupted run
-  ./csq-mac login              Open VK authorization only, without saving anything
+const usage = `csq-socks for Apple Silicon (use ./csq-socks inside mac/rebuilt)
+  csq-socks                    Enter or replace the saved link and VK sign-in
+  csq-socks check              Check engine startup and temporary utun
+  csq-socks tun                Connect in background after startup diagnostics
+  csq-socks tun --foreground   Keep running in Terminal until Ctrl-C
+  csq-socks tun --diagnose     Run in foreground and stop if no IPv4 replies arrive
+  csq-socks tun --manual       Paste an existing VK token without opening a browser
+  csq-socks status             Show active tunnel settings
+  csq-socks down               Request a clean disconnect
+  csq-socks cleanup            Remove a leftover DNS entry after an interrupted run
+  csq-socks login              Open VK authorization only, without saving anything
 
 Network commands request sudo when needed. No kill switch.`
 
@@ -96,7 +96,7 @@ func executablePath() (string, error) {
 func run() error {
 	if len(os.Args) == 1 {
 		if os.Geteuid() == 0 {
-			return errors.New("run ./csq-mac without sudo to save credentials")
+			return errors.New("run csq-socks without sudo to save credentials")
 		}
 		_, _, p, err := credentials(profile{}, false, secret, func() error { return openVK(uint32(os.Getuid())) })
 		if err != nil {
@@ -105,7 +105,7 @@ func run() error {
 		if _, err = profileItem(serviceName, keyRequest{Op: saveItem, Value: p}); err != nil {
 			return err
 		}
-		fmt.Println("Saved connection and VK sign-in in your Mac Keychain. Run Start.command to connect.")
+		fmt.Println("Saved connection and VK sign-in in your Mac Keychain. Run csq-socks tun or open Start.command to connect.")
 		return nil
 	}
 	mode := os.Args[1]
@@ -124,7 +124,7 @@ func run() error {
 		return nil
 	case "login":
 		if os.Geteuid() == 0 {
-			return errors.New("run ./csq-mac login without sudo")
+			return errors.New("run csq-socks login without sudo")
 		}
 		showVK(os.Stdout, func() error { return openVK(uint32(os.Getuid())) })
 		return nil
@@ -418,7 +418,7 @@ func monitorEngine(r io.Reader, ready chan<- session, failed chan<- error, stats
 		if strings.Contains(line, "[ФАТАЛ]") {
 			switch {
 			case strings.Contains(line, "API 5:"):
-				reason = errors.New("VK rejected this token. Run ./csq-mac without sudo to enter fresh credentials")
+				reason = errors.New("VK rejected this token. Run csq-socks without sudo to enter fresh credentials")
 			case strings.Contains(line, "API 14:"):
 				reason = errors.New("VK requested a CAPTCHA. Sign in at vk.com in your browser and retry later")
 			case strings.Contains(line, "API 17:"):

@@ -2,7 +2,7 @@
 
 **Ветка macos** добавляет туннель для Apple Silicon и macOS 13 или новее. [Сборка из исходников и запуск](mac/README.md) · [Build for macOS](mac/README.md)
 
-На Mac запустите `./csq-socks tun` из папки `mac/rebuilt` или откройте `Start.command`. После сообщения «CSQ running in background» можно закрыть Терминал. Для проверки используйте `./csq-socks status`, для отключения — `./csq-socks down`.
+На Mac выполните `bash mac/install.sh` из корня репозитория. [Установщик](mac/README.md#install-for-all-users) соберёт обе программы и установит их в `/usr/local`. Из любой папки запустите `csq-socks tun`. После сообщения «CSQ running in background» можно закрыть Терминал. Для проверки используйте `csq-socks status`, для отключения — `csq-socks down`.
 
 **Русский** | [English](README.en.md)
 

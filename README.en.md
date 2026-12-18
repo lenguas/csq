@@ -2,7 +2,7 @@
 
 **The macos branch** adds a native tunnel for Apple Silicon on macOS 13 or later. [Build from source and connect](mac/README.md).
 
-On Mac, run `./csq-socks tun` from `mac/rebuilt` or open `Start.command`. Once you see “CSQ running in background”, you can close Terminal. Use `./csq-socks status` to check the session and `./csq-socks down` to disconnect.
+On Mac, run `bash mac/install.sh` from the repository root to [build and install for all users](mac/README.md#install-for-all-users). Run `csq-socks tun` from any directory. Once you see “CSQ running in background”, you can close Terminal. Use `csq-socks status` to check the session and `csq-socks down` to disconnect.
 
 [Русский](README.md) | **English**
 

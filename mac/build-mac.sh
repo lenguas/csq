@@ -7,8 +7,14 @@ patch="$PWD/client-2.5.3.patch"
 [[ -f "$patch" ]] || patch="$PWD/../source/client-2.5.3.patch"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-git clone --quiet https://github.com/Afteroid/csqttr.git "$work/engine"
-git -C "$work/engine" checkout --quiet 84187d681b609915b9840d4fa083e21960849292
+for tool in git go cargo rustc; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool. See mac/README.md for build requirements." >&2; exit 1; }
+done
+revision=84187d681b609915b9840d4fa083e21960849292
+echo "Fetching engine source at $revision"
+git init --quiet "$work/engine"
+git -C "$work/engine" fetch --quiet --depth=1 https://github.com/Afteroid/csqttr.git "$revision"
+git -C "$work/engine" checkout --quiet --detach "$revision"
 git -C "$work/engine" apply "$patch" "$PWD/darwin.patch"
 go test -race ./...
 export CARGO_TARGET_DIR="$work/engine/rust-client/target"

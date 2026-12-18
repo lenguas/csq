@@ -13,7 +13,7 @@ import (
 	"syscall"
 )
 
-const started = "CSQ running in background. You can close Terminal. Use Stop.command or ./csq-mac down to disconnect."
+const started = "CSQ running in background. You can close Terminal. Use Stop.command or csq-socks down to disconnect."
 
 type startup struct {
 	Profile profile
