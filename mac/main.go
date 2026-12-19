@@ -287,6 +287,15 @@ func run() error {
 
 func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physicalPath, engine, exe string, cred *syscall.SysProcAttr, cfg *startup, c conn, tok vkToken, worker, strictChecks bool) error {
 	iface, physicalGateway := path.iface, path.gateway
+	releaseBootstrap := func() {}
+	if lease.dev != nil {
+		name := lease.dev.Name()
+		releaseBootstrap = bootstrapRoutes(path, name, command, bootstrapLookup(ctx, name), r.log)
+		defer releaseBootstrap()
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
 	var salt [8]byte
 	rand.Read(salt[:])
 	cmd := exec.Command(engine, "--peer", net.JoinHostPort(c.Host, c.Port), "--vk-hash-mode", "auto_js", "--vk-auth-mode", "auto_js", "-n", "10", "--listen", "127.0.0.1:0", "--gen", strconv.FormatInt(time.Now().UnixMilli(), 10), "--salt", fmt.Sprintf("%x", salt))
@@ -357,6 +366,7 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	pins.log = r.log
 	defer pins.close()
 	hosts := pins.refresh(ctx, cmd.Process.Pid)
+	releaseBootstrap()
 	fmt.Printf("Active UDP relay addresses %d, scoped routes %d via %s\n", len(hosts), len(pins.owned), iface)
 	{
 		fmt.Println("Testing the relay before changing routes…")
@@ -566,6 +576,8 @@ func monitorEngine(r io.Reader, ready chan<- session, failed chan<- error, stats
 			break
 		}
 		if strings.Contains(line, "[ФАТАЛ]") {
+			stage, cause := setupDetails(line)
+			stats.log.event("fatal setup stage=%s cause=%s", stage, cause)
 			switch {
 			case strings.Contains(line, "API 5:"):
 				reason = authFailure("VK rejected this token. Run csq-socks without sudo to enter fresh credentials")

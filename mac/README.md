@@ -64,6 +64,8 @@ Normal `tun` sessions, including Start.command and `--foreground`, recover autom
 - After an engine exit, session change or sustained outage, the launcher retries after 1, 2, 4, 8, 16 and then 30 seconds between attempts. Two minutes on an established session reset the delay. The launcher reuses the current credentials. Explicit authentication or protocol rejection ends the session. Run `csq-socks` to replace expired credentials.
 - The launcher keeps the existing tunnel and DNS settings during ordinary engine replacement when possible. Traffic can pause and open connections may need to be reopened. A changed tunnel address or DNS configuration can require a new interface. There is no kill switch.
 
+During an engine restart, the old tunnel can block the physical interface from reaching DNS and the VK login service. When the physical route checks fail, the launcher temporarily adds interface-scoped IPv4 routes for setup. Other applications explicitly bound to that physical interface can also use those routes during the handshake. The launcher checks that ordinary lookups still select the tunnel, then removes its temporary routes once it has pinned the active relays or setup fails.
+
 ## Debug a dropped connection
 
 If connected, run `csq-socks down` and wait for the session to stop. Start a new background session with logging enabled.
@@ -81,7 +83,7 @@ csq-socks logs
 
 The second command prints up to 200 lines from the current log. To watch live, use `sudo tail -F /var/log/csq-mac/debug.log`. Control-C stops the viewer. To save an excerpt, run `csq-socks logs > "$HOME/Desktop/csq-debug.txt"`.
 
-The log includes timestamped connection phases, engine warnings, DNS and HTTPS check results, relay counts, 10-second health samples and retry delays. It excludes raw engine output, credentials and packet contents. Review timestamps, interface names and traffic counts before sharing. The root-only log rotates at 2 MiB and retains one backup called `debug.log.1`. Administrators can read logs from previous debug sessions on the same Mac. Normal `csq-socks tun` leaves logging off and preserves existing logs.
+Look for `bootstrap` lines showing whether the physical path became usable and `fatal setup` lines identifying the failed step when the engine reports it. The log includes timestamped connection phases, engine warnings, DNS and HTTPS check results, relay counts, 10-second health samples and retry delays. It excludes raw engine output, credentials and packet contents. Review timestamps, interface names and traffic counts before sharing. The root-only log rotates at 2 MiB and retains one backup called `debug.log.1`. Administrators can read logs from previous debug sessions on the same Mac. Normal `csq-socks tun` leaves logging off and preserves existing logs.
 
 ## Verify connectivity
 

@@ -118,6 +118,12 @@ func commandResult(path string, args []string, out string, e error) error {
 			return nil
 		}
 	}
+	if path == "/sbin/route" && len(args) == 9 && args[4] == "-net" && args[5] == "-ifscope" {
+		fields := strings.Fields(out)
+		if len(fields) == 5 && fields[0] == args[2] && fields[1] == "net" && matchesDestination(args[7], fields[2]) && fields[3] == "gateway" && fields[4] == args[8] {
+			return nil
+		}
+	}
 	if path == "/sbin/route" && out != "" && len(args) == 7 {
 		fields := strings.Fields(out)
 		if len(fields) == 5 && fields[0] == args[2] && fields[1] == "net" && matchesDestination(args[4], fields[2]) && fields[3] == "gateway" && fields[4] == args[6] {
