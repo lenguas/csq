@@ -54,6 +54,13 @@ func (e *engineStats) observe(line string) {
 		}
 	}
 }
+
+// Before the first sample, a missing worker count is inconclusive.
+func (e *engineStats) unresponsive(now time.Time) bool {
+	v := e.latest.Load()
+	return v != nil && (v.Active <= 0 || now.Unix()-e.updated.Load() >= 12)
+}
+
 func (e *engineStats) summary() string {
 	s := e.latest.Load()
 	if s == nil {

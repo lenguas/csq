@@ -106,7 +106,7 @@ func debugReason(err error) string {
 	switch err.Error() {
 	case "engine failed during setup. Check your server link and network":
 		return "engine_setup_failure"
-	case "engine stopped", "engine output error", "session changed, reconnect", "connection timed out", "physical network changed or unavailable", "no return traffic after three tunnel probes", "no return traffic during diagnostics, disconnecting":
+	case "engine stopped", "engine output error", "session changed, reconnect", "connection timed out", "physical network changed or unavailable", "no return traffic after tunnel probes", "no return traffic during diagnostics, disconnecting":
 		return err.Error()
 	default:
 		return "other_failure"

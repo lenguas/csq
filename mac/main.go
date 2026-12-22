@@ -420,6 +420,7 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	wake.observe(sleepTotal())
 	const normalInterval = 10 * time.Second
 	nextHealth := time.Now().Add(normalInterval)
+	nextSample := time.Now().Add(probeInterval)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var healthCheck health
@@ -432,7 +433,7 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 	}()
 	for {
 		select {
-		case <-ticker.C:
+		case tick := <-ticker.C:
 			if strictChecks {
 				continue
 			}
@@ -450,7 +451,8 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 				}
 				if healthy {
 					r.log.event("fresh return traffic after wake")
-					healthCheck = health{tx: tx.packets.Load(), rx: rx.packets.Load()}
+					healthCheck = health{tx: tx.packets.Load(), rx: rx.packets.Load(), warnings: stats.warnings.Load()}
+					nextSample = tick.Add(probeInterval)
 					nextHealth = time.Now().Add(normalInterval)
 					if !routeWarning {
 						r.status.Store(r.activeSummary(dev.Name(), path, s))
@@ -473,47 +475,73 @@ func (r *recovery) connect(ctx context.Context, lease *tunnelLease, path physica
 				}
 				continue
 			}
-			if time.Now().Before(nextHealth) {
-				continue
-			}
-			nextHealth = nextHealth.Add(normalInterval)
-			if nextHealth.Before(time.Now()) {
-				nextHealth = time.Now().Add(normalInterval)
-			}
-			current, err := readPath(ctx)
-			v := stats.latest.Load()
-			wasProbing := healthCheck.missed > 0
-			probe, problem := healthCheck.sample(err != nil || current != path, tx.packets.Load(), rx.packets.Load(), v != nil && v.Active == 0)
-			r.log.event("health tx_packets=%d rx_packets=%d workers=%s path_ok=%t interface_changed=%t address_changed=%t gateway_changed=%t missed=%d", tx.packets.Load(), rx.packets.Load(), stats.summary(), err == nil, current.iface != path.iface, current.address != path.address, current.gateway != path.gateway, healthCheck.missed)
-			if problem != nil {
-				r.log.event("health check failed reason=%s", debugReason(problem))
-				return problem
-			}
-			if wasProbing && !probe && !routeWarning {
-				r.log.event("return traffic resumed")
-				r.status.Store(r.activeSummary(dev.Name(), path, s))
-			}
-			ticks++
-			if ticks%3 == 0 {
-				if err := repairRoutes(ctx, command, dev.Name()); err != nil {
-					r.log.event("IPv4 route check or repair failed")
-					routeWarning = true
-					r.report("CSQ route repair failed. Check for another VPN.")
-				} else if routeWarning {
-					r.log.event("IPv4 routes restored")
-					routeWarning = false
-					r.status.Store(r.activeSummary(dev.Name(), path, s))
+			probe := false
+			now := time.Now()
+			if !now.Before(nextSample) {
+				nextSample = nextSample.Add(probeInterval)
+				if !nextSample.After(now) {
+					nextSample = now.Add(probeInterval)
+				}
+				dead := stats.unresponsive(now)
+				wasProbing := healthCheck.missed > 0
+				var problem error
+				probe, problem = healthCheck.sample(tx.packets.Load(), rx.packets.Load(), dead)
+				if problem != nil {
+					r.log.event("health check failed missed=%d engine_unresponsive=%t reason=%s", healthCheck.missed, dead, debugReason(problem))
+					return problem
+				}
+				if wasProbing && healthCheck.missed == 0 {
+					r.log.event("return traffic resumed")
+					if !routeWarning {
+						r.status.Store(r.activeSummary(dev.Name(), path, s))
+					}
+				}
+
+				if healthCheck.missed == 4 {
+					r.log.event("waiting for individual relay recovery")
+					r.status.Store("CSQ waiting for relay recovery")
+				}
+				if probe {
+					if healthCheck.missed == 8 {
+						r.log.event("verifying relay repair")
+					} else {
+						r.status.Store(fmt.Sprintf("CSQ checking for return traffic on %s (probe %d/3)", dev.Name(), healthCheck.missed))
+						r.log.event("sending tunnel DNS probe %d/3", healthCheck.missed)
+					}
+					if _, err := udp.Write(dnsPacket(s)); err != nil {
+						return err
+					}
 				}
 			}
-			if probe || ticks%3 == 0 {
+			periodic := false
+			if !now.Before(nextHealth) {
+				nextHealth = nextHealth.Add(normalInterval)
+				if !nextHealth.After(now) {
+					nextHealth = now.Add(normalInterval)
+				}
+				current, err := readPath(ctx)
+				problem := healthCheck.pathChanged(err != nil || current != path)
+				r.log.event("health tx_packets=%d rx_packets=%d workers=%s path_ok=%t interface_changed=%t address_changed=%t gateway_changed=%t missed=%d", tx.packets.Load(), rx.packets.Load(), stats.summary(), err == nil, current.iface != path.iface, current.address != path.address, current.gateway != path.gateway, healthCheck.missed)
+				if problem != nil {
+					r.log.event("health check failed reason=%s", debugReason(problem))
+					return problem
+				}
+				ticks++
+				periodic = ticks%3 == 0
+				if periodic {
+					if err := repairRoutes(ctx, command, dev.Name()); err != nil {
+						r.log.event("IPv4 route check or repair failed")
+						routeWarning = true
+						r.report("CSQ route repair failed. Check for another VPN.")
+					} else if routeWarning {
+						r.log.event("IPv4 routes restored")
+						routeWarning = false
+						r.status.Store(r.activeSummary(dev.Name(), path, s))
+					}
+				}
+			}
+			if healthCheck.refreshDue(tick, stats.warnings.Load(), probe, periodic) {
 				pins.refresh(ctx, cmd.Process.Pid)
-			}
-			if probe {
-				r.status.Store(fmt.Sprintf("CSQ checking for return traffic on %s (probe %d/3)", dev.Name(), healthCheck.missed))
-				r.log.event("sending tunnel DNS probe %d/3", healthCheck.missed)
-				if _, err := udp.Write(dnsPacket(s)); err != nil {
-					return err
-				}
 			}
 		case <-checked:
 			checked = nil

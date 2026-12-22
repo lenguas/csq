@@ -146,33 +146,59 @@ func (t *tunnelLease) ensure(s session) error {
 	return nil
 }
 
+const probeInterval = 3 * time.Second
+
 type health struct {
 	tx, rx          uint64
 	missed, changes int
+	warnings        uint64
+	lastRefresh     time.Time
 }
 
-// Allow the Rust workers time to recover. A quiet tunnel is healthy.
-// On suspicion only, send DNS packets through the existing loopback socket.
-// The normal packet pump remains the sole reader.
-func (h *health) sample(changed bool, tx, rx uint64, noWorkers bool) (probe bool, err error) {
-	if changed {
-		h.changes++
-	} else {
+// Interface lookups are more expensive than reading packet counters.
+// Keep their 10-second cadence independent of the faster traffic check.
+func (h *health) pathChanged(changed bool) error {
+	if !changed {
 		h.changes = 0
+		return nil
 	}
+	h.changes++
 	if h.changes >= 2 {
-		return false, errors.New("physical network changed or unavailable")
+		return errors.New("physical network changed or unavailable")
 	}
+	return nil
+}
+
+// Sample every three seconds. A live worker can take nearly 30 seconds
+// to repair its relay. Only a dead or silent engine gets the short deadline.
+func (h *health) sample(tx, rx uint64, dead bool) (bool, error) {
 	if rx != h.rx {
 		h.missed = 0
-	} else if tx != h.tx || noWorkers || h.missed > 0 {
+	} else if tx != h.tx || dead || h.missed > 0 {
 		h.missed++
 	}
 	h.tx, h.rx = tx, rx
-	if h.missed >= 4 {
-		return false, errors.New("no return traffic after three tunnel probes")
+	if h.missed >= 10 || (dead && h.missed >= 4) {
+		return false, errors.New("no return traffic after tunnel probes")
 	}
-	return h.missed > 0, nil
+	// Verify a repaired but otherwise idle relay before the longer deadline.
+	return (h.missed > 0 && h.missed <= 3) || h.missed == 8, nil
+}
+
+// Coalesce warning bursts from different workers into a single relay scan.
+// A warning alone must never trigger a full restart.
+func (h *health) refreshDue(now time.Time, warnings uint64, probe, periodic bool) bool {
+	if !periodic && !probe {
+		if h.missed == 0 && warnings == h.warnings {
+			return false
+		}
+		if now.Sub(h.lastRefresh) < probeInterval {
+			return false
+		}
+	}
+	h.warnings = warnings
+	h.lastRefresh = now
+	return true
 }
 
 func (lease *tunnelLease) startPumps(udp *net.UDPConn, tx, rx *countedWriter, errorsCh chan<- error) func() {

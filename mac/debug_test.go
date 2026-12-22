@@ -28,7 +28,7 @@ func TestDebugRecoveryRedaction(t *testing.T) {
 	r.supervise(context.Background(), false, func() error {
 		switch r.attempts {
 		case 0:
-			return errors.New("no return traffic after three tunnel probes")
+			return errors.New("no return traffic after tunnel probes")
 		case 1:
 			return errors.New(secret)
 		default:

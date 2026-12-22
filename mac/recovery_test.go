@@ -80,33 +80,83 @@ func TestDownWhileReconnecting(t *testing.T) {
 func TestHealthDebounce(t *testing.T) {
 	var h health
 	for i := 0; i < 100; i++ {
-		if send, err := h.sample(false, 0, 0, false); send || err != nil {
+		if send, err := h.sample(0, 0, false); send || err != nil {
 			t.Fatal("idle restart")
 		}
 	}
-	if send, err := h.sample(true, 1, 0, true); !send || err != nil {
-		t.Fatal("expected a probe")
-	}
-	if send, err := h.sample(false, 1, 1, false); send || err != nil {
-		t.Fatal("ignored recovery")
-	}
-	for i := 0; i < 3; i++ {
-		if send, err := h.sample(false, 2, 1, false); !send || err != nil {
-			t.Fatal(i, err)
-		}
-	}
-	if _, err := h.sample(false, 2, 1, false); err == nil {
-		t.Fatal("missed stall")
-	}
-	h = health{}
-	if _, err := h.sample(true, 1, 1, false); err != nil {
+	if err := h.pathChanged(true); err != nil {
 		t.Fatal("premature handover")
 	}
-	if _, err := h.sample(true, 2, 2, false); err == nil {
+	h.pathChanged(false)
+	if err := h.pathChanged(true); err != nil {
+		t.Fatal("path counter failed to reset")
+	}
+	if err := h.pathChanged(true); err == nil {
 		t.Fatal("missed network change")
 	}
 }
 
+func TestFastStallDeadlines(t *testing.T) {
+	for _, dead := range []bool{false, true} {
+		limit := 30 * time.Second
+		if dead {
+			limit = 12 * time.Second
+		}
+		var h health
+		for elapsed := probeInterval; elapsed <= limit; elapsed += probeInterval {
+			send, err := h.sample(1, 0, dead)
+			if send != (elapsed <= 9*time.Second || elapsed == 24*time.Second) || (err != nil) != (elapsed == limit) {
+				t.Fatal(elapsed, dead, send, err)
+			}
+		}
+	}
+}
+
+// Replay the observed 21:50:08–21:50:38 counter changes, placing the
+// warning at +23 s and the first known new inbound packets at +30 s.
+func TestRelayRetryBeforeRestart(t *testing.T) {
+	h := health{tx: 171775, rx: 228685}
+	start := time.Now()
+	var scans []int
+	var warnings uint64
+	for sec := 1; sec <= 30; sec++ {
+		if sec == 23 {
+			warnings = 7
+		}
+		send := false
+		if time.Duration(sec)*time.Second%probeInterval == 0 {
+			tx, rx := uint64(171823), uint64(228685)
+			if sec >= 20 {
+				tx = 171888
+			}
+			if sec == 30 {
+				tx, rx = 172693, 229158
+			}
+			var err error
+			send, err = h.sample(tx, rx, false)
+			if err != nil {
+				t.Fatal("restarted before relay recovered", sec, err)
+			}
+		}
+		if h.refreshDue(start.Add(time.Duration(sec)*time.Second), warnings, send, false) {
+			scans = append(scans, sec)
+		}
+	}
+	if h.missed != 0 || !slices.Equal(scans, []int{3, 6, 9, 12, 15, 18, 21, 24, 27}) {
+		t.Fatal(h.missed, scans)
+	}
+}
+
+func TestRelayWarningBurst(t *testing.T) {
+	var h health
+	now := time.Now()
+	if !h.refreshDue(now, 1, false, false) || h.refreshDue(now.Add(time.Second), 7, false, false) || !h.refreshDue(now.Add(probeInterval), 7, false, false) || h.refreshDue(now.Add(time.Minute), 7, false, false) {
+		t.Fatal("warning scans not coalesced")
+	}
+	if !h.refreshDue(now.Add(time.Minute), 7, false, true) {
+		t.Fatal("periodic refresh skipped")
+	}
+}
 func TestRepairOnlyMissingRoute(t *testing.T) {
 	adds := 0
 	err := repairIPv4(func(_, path string, args ...string) error {
@@ -194,5 +244,34 @@ func TestFatalSignalsDoNotRetry(t *testing.T) {
 		if err := <-failed; !errors.As(err, &rejection) || strings.Contains(err.Error(), exampleToken) {
 			t.Fatal("missing or unsafe terminal error")
 		}
+	}
+}
+
+func TestStaleWorkerStats(t *testing.T) {
+	var stats engineStats
+	now := time.Now()
+	if stats.unresponsive(now) {
+		t.Fatal("missing initial stats")
+	}
+	stats.latest.Store(&snapshot{Active: 10})
+	stats.updated.Store(now.Unix())
+	if stats.unresponsive(now.Add(11*time.Second)) || !stats.unresponsive(now.Add(12*time.Second)) {
+		t.Fatal("wrong stale threshold")
+	}
+	stats.latest.Store(&snapshot{})
+	if !stats.unresponsive(now) {
+		t.Fatal("no workers detected as healthy")
+	}
+}
+
+func TestFreshReplyCancelsFastRestart(t *testing.T) {
+	var h health
+	for i := 0; i < 3; i++ {
+		if send, err := h.sample(0, 0, true); !send || err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if send, err := h.sample(0, 1, false); send || err != nil || h.missed != 0 {
+		t.Fatal("recovered engine was restarted")
 	}
 }
